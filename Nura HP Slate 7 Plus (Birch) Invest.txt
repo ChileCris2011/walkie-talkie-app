@@ -1,0 +1,347 @@
+Nura HP Slate 7 Plus (Birch): Investigation Summary and Roadmap
+Hardware investigation progressing
+No installation performed
+
+We've made substantial progress identifying the hardware, original Android kernel, and board-specific Linux support of the HP Slate 7 Plus.
+
+The purpose of this investigation is to determine whether we can eventually run NuraOS (postmarketOS) or another modern Linux-based operating system on the tablet, ideally without permanently sacrificing the original Android installation.
+
+We are deliberately doing this in stages. First we identify the hardware and its initialization requirements; then we investigate the boot process and recovery options; only after that do we consider attempting to boot Linux.
+1. Project objective
+The overall goal is to establish whether the HP Slate 7 Plus, codename birch, can run a modern Linux distribution.
+
+The intended result is:
+- A bootable Linux kernel for the tablet.
+- A working graphical display and touchscreen.
+- Working Wi-Fi and Bluetooth.
+- Functional audio.
+- Working battery monitoring and charging.
+- Functional sensors and other essential peripherals.
+- A recoverable installation that does not unnecessarily destroy Android.
+There are three separate technical challenges:
+1. Hardware support: Does Linux have drivers for the components?
+2. Board support: Can Linux correctly initialize the particular combination of hardware used by Birch?
+3. Boot compatibility: Can we get an appropriate kernel and root filesystem running through the tablet's bootloader?
+Finding a driver for the Tegra 3 does not automatically solve the other two problems.
+2. Confirmed tablet identification
+
+
+HP Slate 7 Plus
+birch
+NVIDIA Tegra 3 · ARMv7
+Device identity confirmed
+
+
+Property	Confirmed value
+Manufacturer	HP
+Model	Slate 7 Plus
+Codename	birch
+SoC	NVIDIA Tegra 3 T30L
+CPU architecture	ARMv7 / Cortex-A9
+RAM	Approximately 1 GB
+Android	4.2.2
+Android build	JDQ39
+Original kernel	Linux 3.1.10
+Display	1280 × 800
+Storage	Approximately 16 GB reported by this device
+Bootloader property	1.3
+The device identifies itself with:
+hp/white/birch:4.2.2/JDQ39/0.0.43:user/release-keys
+
+
+The kernel version is:
+Linux version 3.1.10-g26301e2
+GCC 4.6.x-google
+#18 SMP PREEMPT
+
+
+We also confirmed the board-specific kernel configuration contains:
+CONFIG_ARCH_TEGRA_3x_SOC=y
+CONFIG_MACH_BIRCH=y
+
+
+This is one of the most important discoveries so far: the original kernel explicitly includes Birch board support.
+3. Hardware inventory
+The following is the consolidated hardware inventory based on the Android system, kernel configuration, sysfs, and dmesg evidence.
+Main hardware
+Component	Identification	Status
+SoC	Tegra 3 T30L	Confirmed
+Board	Birch	Confirmed
+RAM	~1 GB	Confirmed
+eMMC	~16 GB reported	Confirmed
+Display	Tegra framebuffer / DSI	Old kernel support
+Backlight	Tegra PWM	Old kernel support
+Touchscreen	Novatek NT1103	Driver identified
+Connectivity
+Component	Identification	Status
+Wi-Fi	TI WL12xx SDIO	Driver confirmed
+Bluetooth	UART-attached HCI is likely	Partially identified
+GPS	Vendor gps_drv module	Module confirmed
+Sensors and peripherals
+Component	Identification
+Accelerometer	Kionix
+Compass	AKM8975
+Camera sensor	GC0308
+Camera-related component	T8EV5
+Audio codec	TLV320AIC325X
+PMIC	MAX77663
+Battery gauge	BQ27500
+Additional battery monitor	MAX17048
+Charger	BQ24160
+Temperature monitor	TMP401
+The device also exposes two framebuffer devices, fb0 and fb1, associated with Tegra display controllers.
+4. Original kernel investigation
+We retrieved the original kernel configuration and examined its contents.
+
+The configuration is particularly useful because it tells us which kernel features HP enabled when building Android.
+
+Some relevant settings include:
+CONFIG_MACH_BIRCH=y
+CONFIG_ARCH_TEGRA_3x_SOC=y
+
+CONFIG_TEGRA_DC=y
+CONFIG_FB_TEGRA=y
+CONFIG_TEGRA_DSI=y
+CONFIG_BACKLIGHT_TEGRA_PWM=y
+
+CONFIG_WL12XX=m
+CONFIG_WL12XX_SDIO=m
+CONFIG_WL12XX_PLATFORM_DATA=y
+
+
+Other enabled subsystems cover Tegra MMC/SDHCI, audio, regulators, and filesystems.
+Important device-tree discovery
+The configuration contains:
+CONFIG_USE_OF=y
+# CONFIG_MACH_TEGRA_DT is not set
+# CONFIG_ARM_APPENDED_DTB is not set
+
+
+This suggests the original kernel primarily uses legacy board-specific initialization rather than the modern Tegra device-tree boot model.
+
+That is an important issue for a modern Linux port.
+
+We will probably need to reconstruct a Birch device tree, including:
+- GPIO assignments.
+- I²C devices and addresses.
+- Regulator connections.
+- Display panel configuration.
+- Touchscreen interrupts and reset signals.
+- SDIO Wi-Fi configuration.
+- Bluetooth UART configuration.
+- Audio routing.
+We have identified many components, but not all their electrical connections and initialization details.
+5. Important findings from the latest Bluetooth investigation
+This is our newest discovery.
+
+The tablet has working Bluetooth in Android, and the kernel log contains:
+(hci_tty): inside hci_tty_open (d72f03c0, c2fb5b20)
+
+
+The /dev directory contains:
+hci_tty
+ttyHS0
+ttyHS1
+ttyHS2
+ttyHS4
+ttyS0
+ttyS1
+ttyS2
+ttyS3
+
+
+The loaded kernel modules include:
+bluetooth
+
+
+And the following exist:
+/sys/class/rfkill/rfkill0
+/sys/class/rfkill/rfkill1
+
+
+But:
+/sys/class/bluetooth
+
+
+is empty.
+What this means
+The hci_tty log is particularly interesting.
+
+It suggests that the Android Bluetooth stack uses a UART-based HCI transport or vendor-specific HCI TTY implementation.
+
+However, we have not identified the actual Bluetooth chipset.
+
+We must not assume it is Broadcom, Texas Instruments, or another vendor just because of the Tegra platform.
+
+The empty Bluetooth sysfs directory also does not mean Bluetooth is unsupported. Android may manage its controller through a vendor-specific mechanism.
+
+The next objective is to determine which UART is used and identify the Bluetooth controller.
+
+This matters because a Linux port may require:
+- Correct UART selection.
+- Correct baud rate.
+- Bluetooth reset GPIO.
+- Bluetooth enable GPIO.
+- Firmware files.
+- A suitable HCI transport driver.
+6. Boot and storage investigation
+We have also examined the tablet's storage layout.
+
+The device uses GPT partitioning on:
+/dev/block/mmcblk0
+
+
+The partition map is:
+Partition	Name	Approximate size
+p1	SOS	8 MB
+p2	LNX	8 MB
+p3	APP	918 MB
+p4	CAC	768 MB
+p5	MSC	2 MB
+p6	USP	32 MB
+p7	MDA	2 MB
+p8	UDC	2 MB
+p9	UDD	64 MB
+p10	UDF	8 MB
+p11	UDA	12.9 GB
+The Android kernel command line includes:
+tegraboot=sdmmc
+gpt
+gpt_sector=30785535
+android.kerneltype=normal
+
+
+We know that LNX conventionally holds the normal kernel and SOS the recovery kernel, but we have not established the full Tegra boot-chain layout.
+
+We have not unlocked, flashed, repartitioned, or written to any partition.
+
+This is intentional.
+
+Before any installation attempt, we need to understand the bootloader, recovery options, and how to preserve the original firmware.
+7. Known limitations and unresolved questions
+These are the main obstacles remaining.
+Question	Why it matters
+Is there a usable Birch device tree?	Required for modern board initialization.
+Can we boot a modern kernel?	The original kernel is very old.
+Can we initialize the exact display panel?	Generic Tegra display support is insufficient.
+Can we configure the NT1103 touchscreen?	The old driver may need porting or replacement.
+Which Bluetooth chipset is present?	Determines UART driver and firmware requirements.
+Does Wi-Fi firmware work with modern Linux?	Driver availability alone is insufficient.
+Can audio be initialized without Android vendor code?	Audio routing and codec setup may be board-specific.
+Can the original bootloader boot a test kernel?	Determines whether a reversible experiment is possible.
+Can Android be restored if Linux fails?	Essential for avoiding a bricked tablet.
+Another issue worth tracking is the intermittent battery-gauge I²C timeout:
+tegra-i2c tegra-i2c.1:
+i2c transfer timed out, addr 0x0055
+
+
+This may affect battery reporting and possibly power management. It should be investigated rather than assumed to be a Linux-port problem.
+8. What we are trying to accomplish technically
+The intended architecture is:
+HP Slate 7 Plus hardware
+
+Tegra 3 · Birch board · peripherals
+
+Tegra bootloader
+
+Booting a compatible Linux kernel
+
+Linux kernel + Birch device tree
+
+CPU, memory, display, I²C, UART, SDIO, regulators
+
+postmarketOS / NuraOS userspace
+
+Alpine Linux · init · networking · desktop environment
+
+
+The device tree and kernel are the critical bridge between the original HP hardware and a modern Linux userspace.
+
+The goal isn't necessarily to reuse HP's 2013 kernel. It is to use the original kernel and Android system as a source of hardware information to develop a modern-compatible configuration.
+9. Roadmap: next steps
+I suggest dividing the remaining investigation into six phases.
+1. Phase 1 — Complete hardware identification
+   In progress
+   Identify the Bluetooth controller, UART, GPIOs, regulators, firmware, and remaining peripherals.
+   
+   Current priority: Bluetooth.
+2. Phase 2 — Recover original board configuration
+   
+   Find the original kernel source or matching vendor source, board files, panel initialization sequences, and Bluetooth initialization code.
+   
+   This could save considerable reverse-engineering work.
+3. Phase 3 — Investigate existing Tegra Linux support
+   
+   Examine the GRATE Tegra Linux work, upstream Tegra 3 support, existing device trees, and postmarketOS architecture/device support.
+   
+   We need to distinguish generic Tegra 3 support from actual Birch support.
+4. Phase 4 — Establish a safe boot method
+   
+   Investigate the bootloader, recovery environment, boot image format, and possible temporary boot methods.
+   
+   No flashing until we have a tested recovery plan.
+5. Phase 5 — Prepare a minimal Linux kernel
+   
+   Develop the board configuration and device tree, then test basic boot, serial console, memory, and display.
+   
+   Peripheral support can be added incrementally.
+6. Phase 6 — Build the NuraOS image
+   
+   Only after kernel boot is reliable, prepare the root filesystem and configure the remaining hardware.
+   
+   The final goal is a usable Linux tablet, not merely a kernel that reaches a console.
+10. Immediate next steps: Bluetooth investigation
+Let's continue with a few read-only commands.
+
+The most useful next information will be the contents of the rfkill devices and the UART sysfs entries.
+A. Inspect rfkill devices
+adb shell 'for f in /sys/class/rfkill/rfkill*/name /sys/class/rfkill/rfkill*/type /sys/class/rfkill/rfkill*/state /sys/class/rfkill/rfkill*/device/uevent; do echo ===$f===; cat $f 2>/dev/null; done'
+
+
+This may tell us whether one of the rfkill devices is Bluetooth and how the kernel associates it with hardware.
+B. Inspect UART devices
+adb shell 'ls -l /sys/class/tty'
+
+
+Then:
+adb shell 'for d in /sys/class/tty/ttyHS* /sys/class/tty/ttyS*; do echo ===$d===; readlink $d/device; done'
+
+
+If readlink is unavailable, use:
+adb shell 'for d in /sys/class/tty/ttyHS* /sys/class/tty/ttyS*; do echo ===$d===; ls -l $d/device; done'
+
+
+C. Inspect Bluetooth-related Android configuration
+adb shell 'getprop | grep -i -E "bluetooth|bt_.*|hci"'
+
+
+And:
+adb shell 'ls -l /system/lib/hw | grep -i bluetooth'
+
+
+These commands are read-only. Do not change rfkill states or interact with the UART devices yet.
+11. Research resources
+These are useful starting points for the next phase:
+- GRATE Linux kernel — Linux development for NVIDIA Tegra 2/3/4.
+- GRATE U-Boot — bootloader-related Tegra work.
+- Nura Tegra 2/3/4 wiki — relevant platform documentation.
+- Nura Tegra ARMv7 documentation — ARMv7-specific information.
+- Original Birch kernel configuration — the configuration we have been examining.
+These are research references, not proof that a working Birch port already exists.
+Final assessment
+Good foundation for continued development
+We have moved beyond simply identifying the tablet. We now have:
+- Confirmed Birch board identity.
+- Confirmed Tegra 3 hardware.
+- Original kernel version and configuration.
+- Explicit original MACH_BIRCH support.
+- Identified the touchscreen controller and I²C driver.
+- Identified the TI WL12xx Wi-Fi driver.
+- Identified the audio codec and power-management hardware.
+- Confirmed functional Android Bluetooth and found evidence of an HCI TTY/UART transport.
+- Mapped the major eMMC partitions.
+The largest remaining unknowns are the Bluetooth controller, exact board initialization, modern device-tree support, and a safe boot method.
+
+I would not attempt an installation yet. The most productive next move is to finish the Bluetooth/UART investigation, then look for HP's original Birch kernel source and board-specific initialization code. That may give us the information needed to construct a modern Linux device tree without guessing.
+
+Our guiding principle remains: preserve Android, understand the hardware, establish recovery, and only then attempt Linux.
